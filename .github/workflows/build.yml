@@ -14,7 +14,15 @@ jobs:
           gradle-version: '8.9'
       - name: Create project files
         run: |
-          mkdir -p app/src/main/java/com/example/linkopener
+          mkdir -p app/src/main/java/com/example/linkopener app/src/main/res/drawable
+          cat > app/src/main/res/drawable/icon.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="48dp" android:height="48dp"
+              android:viewportWidth="48" android:viewportHeight="48">
+              <path android:fillColor="#2563EB" android:pathData="M24,2a22,22 0,1 0,0.1 0z"/>
+              <path android:fillColor="#FFFFFF" android:pathData="M18,14L36,24L18,34z"/>
+          </vector>
+          EOF
           cat > settings.gradle <<'EOF'
           pluginManagement {
               repositories { google(); mavenCentral(); gradlePluginPortal() }
@@ -40,7 +48,7 @@ jobs:
                   applicationId 'com.example.linkopener'
                   minSdk 24
                   targetSdk 35
-                  versionCode 2
+                  versionCode 3
                   versionName '2.0'
               }
               compileOptions {
@@ -61,6 +69,7 @@ jobs:
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.WAKE_LOCK" />
               <application android:label="Link Opener"
+                  android:icon="@drawable/icon"
                   android:usesCleartextTraffic="true"
                   android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
                   android:enableOnBackInvokedCallback="false">
@@ -84,6 +93,8 @@ jobs:
           import android.content.*
           import android.content.pm.PackageManager
           import android.content.pm.ServiceInfo
+          import android.graphics.Color
+          import android.graphics.drawable.GradientDrawable
           import android.graphics.drawable.Icon
           import android.net.Uri
           import android.os.*
@@ -120,6 +131,15 @@ jobs:
                       setPadding(48, 48, 48, 48)
                       addView(input)
                   }
+                  home.setBackgroundColor(Color.parseColor("#0F172A"))
+                  home.setPadding(dp(24), dp(24), dp(24), dp(24))
+                  home.addView(label("Link Opener", 30f, "#FFFFFF"), 0)
+                  home.addView(label("Apna link paste karo aur fullscreen mein kholo", 14f, "#94A3B8"), 1)
+                  input.setTextColor(Color.WHITE)
+                  input.setHintTextColor(Color.parseColor("#64748B"))
+                  input.background = round("#1E293B")
+                  input.setPadding(dp(16), dp(16), dp(16), dp(16))
+                  input.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(28) }
                   addButton("Kholo") { open(input.text.toString()) }
                   addButton("Link permanent save karo") {
                       saved = fix(input.text.toString())
@@ -167,7 +187,11 @@ jobs:
                       alpha = 0.6f
                       setOnClickListener { showSettings() }
                   }
+                  gear.background = round("#1E293B")
+                  gear.setTextColor(Color.WHITE)
+                  gear.textSize = 20f
                   root = FrameLayout(this).apply {
+                      setBackgroundColor(Color.parseColor("#0F172A"))
                       addView(home)
                       addView(web)
                       addView(gear, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
@@ -184,9 +208,31 @@ jobs:
               private fun addButton(label: String, action: () -> Unit) {
                   home.addView(Button(this).apply {
                       text = label
+                      isAllCaps = false
+                      textSize = 16f
+                      setTextColor(Color.WHITE)
+                      background = round(if (label == "Kholo") "#2563EB" else "#334155")
+                      stateListAnimator = null
+                      layoutParams = LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(12) }
                       setOnClickListener { action() }
                   })
               }
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun round(color: String) = GradientDrawable().apply {
+                  setColor(Color.parseColor(color))
+                  cornerRadius = dp(14).toFloat()
+              }
+
+              private fun label(value: String, size: Float, color: String) = TextView(this).apply {
+                  text = value
+                  textSize = size
+                  gravity = Gravity.CENTER
+                  setTextColor(Color.parseColor(color))
+                  setPadding(0, 0, 0, dp(6))
+              }
+
 
               private fun hasMic() =
                   checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
