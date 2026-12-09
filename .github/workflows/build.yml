@@ -40,8 +40,8 @@ jobs:
                   applicationId 'com.example.linkopener'
                   minSdk 24
                   targetSdk 35
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 2
+                  versionName '2.0'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -53,86 +53,201 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
               <application android:label="Link Opener"
+                  android:usesCleartextTraffic="true"
                   android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
                   android:enableOnBackInvokedCallback="false">
-                  <activity android:name=".MainActivity" android:exported="true"
+                  <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
                       android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
+                  <service android:name=".KeepService" android:exported="false"
+                      android:foregroundServiceType="mediaPlayback|microphone" />
               </application>
           </manifest>
           EOF
           cat > app/src/main/java/com/example/linkopener/MainActivity.kt <<'EOF'
           package com.example.linkopener
 
-          import android.app.Activity
-          import android.os.Bundle
-          import android.view.Gravity
-          import android.view.View
+          import android.Manifest
+          import android.app.*
+          import android.content.*
+          import android.content.pm.PackageManager
+          import android.content.pm.ServiceInfo
+          import android.graphics.drawable.Icon
+          import android.net.Uri
+          import android.os.*
+          import android.view.*
           import android.webkit.*
           import android.widget.*
 
           class MainActivity : Activity() {
+              companion object { private var webStore: WebView? = null }
               private lateinit var root: FrameLayout
               private lateinit var home: LinearLayout
               private lateinit var web: WebView
+              private lateinit var input: EditText
               private var video: View? = null
               private var videoCallback: WebChromeClient.CustomViewCallback? = null
+              private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+              private var saved: String
+                  get() = prefs.getString("link", "") ?: ""
+                  set(v) { prefs.edit().putString("link", v).apply() }
+              private var background: Boolean
+                  get() = prefs.getBoolean("bg", true)
+                  set(v) { prefs.edit().putBoolean("bg", v).apply() }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  val input = EditText(this).apply {
+                  input = EditText(this).apply {
                       hint = "Link paste karo"
                       setSingleLine()
-                  }
-                  val button = Button(this).apply {
-                      text = "Kholo"
-                      setOnClickListener { open(input.text.toString()) }
+                      setText(saved)
                   }
                   home = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       gravity = Gravity.CENTER
                       setPadding(48, 48, 48, 48)
                       addView(input)
-                      addView(button)
                   }
-                  web = WebView(this).apply {
-                      visibility = View.GONE
-                      settings.javaScriptEnabled = true
-                      settings.domStorageEnabled = true
-                      webViewClient = object : WebViewClient() {
-                          override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                              val scheme = request.url.scheme
-                              return scheme != "http" && scheme != "https"
-                          }
+                  addButton("Kholo") { open(input.text.toString()) }
+                  addButton("Link permanent save karo") {
+                      saved = fix(input.text.toString())
+                      input.setText(saved)
+                      Toast.makeText(this, "Save ho gaya", Toast.LENGTH_SHORT).show()
+                  }
+
+                  web = webStore ?: WebView(MutableContextWrapper(applicationContext)).also {
+                      it.visibility = View.GONE
+                      it.settings.javaScriptEnabled = true
+                      it.settings.domStorageEnabled = true
+                      it.settings.mediaPlaybackRequiresUserGesture = false
+                      webStore = it
+                  }
+                  (web.context as MutableContextWrapper).baseContext = this
+                  (web.parent as? ViewGroup)?.removeView(web)
+                  web.webViewClient = object : WebViewClient() {
+                      override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                          val scheme = request.url.scheme
+                          return scheme != "http" && scheme != "https"
                       }
-                      webChromeClient = object : WebChromeClient() {
-                          override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-                              video = view
-                              videoCallback = callback
-                              root.addView(view)
-                          }
-                          override fun onHideCustomView() {
-                              video?.let { root.removeView(it) }
-                              video = null
-                          }
+                  }
+                  web.webChromeClient = object : WebChromeClient() {
+                      override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                          video = view
+                          videoCallback = callback
+                          root.addView(view)
                       }
+                      override fun onHideCustomView() {
+                          video?.let { root.removeView(it) }
+                          video = null
+                      }
+                      // Mic sirf saved https link ko milega
+                      override fun onPermissionRequest(request: PermissionRequest) {
+                          val mic = PermissionRequest.RESOURCE_AUDIO_CAPTURE
+                          val host = Uri.parse(saved).host?.removePrefix("www.")
+                          if (mic in request.resources && hasMic() && request.origin.scheme == "https" &&
+                              request.origin.host?.removePrefix("www.") == host) request.grant(arrayOf(mic))
+                          else request.deny()
+                      }
+                  }
+
+                  val gear = Button(this).apply {
+                      text = "\u2699"
+                      alpha = 0.6f
+                      setOnClickListener { showSettings() }
                   }
                   root = FrameLayout(this).apply {
                       addView(home)
                       addView(web)
+                      addView(gear, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
                   }
                   setContentView(root)
+                  if (web.visibility == View.VISIBLE) home.visibility = View.GONE
+                  else if (saved.isNotEmpty()) open(saved)
+
+                  val ask = mutableListOf(Manifest.permission.RECORD_AUDIO)
+                  if (Build.VERSION.SDK_INT >= 33) ask.add(Manifest.permission.POST_NOTIFICATIONS)
+                  requestPermissions(ask.toTypedArray(), 1)
+              }
+
+              private fun addButton(label: String, action: () -> Unit) {
+                  home.addView(Button(this).apply {
+                      text = label
+                      setOnClickListener { action() }
+                  })
+              }
+
+              private fun hasMic() =
+                  checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+              private fun fix(text: String): String {
+                  val link = text.trim()
+                  if (link.isEmpty() || link.startsWith("http://") || link.startsWith("https://")) return link
+                  return "https://$link"
+              }
+
+              private fun showSettings() {
+                  val box = EditText(this).apply {
+                      hint = "Permanent link"
+                      setSingleLine()
+                      setText(saved)
+                  }
+                  AlertDialog.Builder(this)
+                      .setTitle("Settings (Background: " + (if (background) "ON" else "OFF") + ")")
+                      .setView(box)
+                      .setPositiveButton("Save aur kholo") { _, _ ->
+                          saved = fix(box.text.toString())
+                          input.setText(saved)
+                          open(saved)
+                      }
+                      .setNegativeButton("Link hatao") { _, _ ->
+                          saved = ""
+                          input.setText("")
+                      }
+                      .setNeutralButton("Background ON/OFF") { _, _ ->
+                          background = !background
+                          updateService()
+                      }
+                      .show()
+              }
+
+              private fun updateService() {
+                  val intent = Intent(this, KeepService::class.java)
+                  if (!background) stopService(intent)
+                  else if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent)
+                  else startService(intent)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  updateService()
+              }
+
+              override fun onRequestPermissionsResult(code: Int, p: Array<out String>, r: IntArray) {
+                  updateService()
+              }
+
+              override fun onDestroy() {
+                  root.removeView(web)
+                  web.webChromeClient = null
+                  (web.context as MutableContextWrapper).baseContext = applicationContext
+                  super.onDestroy()
               }
 
               private fun open(text: String) {
-                  var link = text.trim()
+                  val link = fix(text)
                   if (link.isEmpty()) return
-                  if (!link.startsWith("http://") && !link.startsWith("https://")) link = "https://$link"
                   home.visibility = View.GONE
                   web.visibility = View.VISIBLE
                   web.loadUrl(link)
@@ -165,9 +280,53 @@ jobs:
                   }
               }
           }
+
+          class KeepService : Service() {
+              private var lock: PowerManager.WakeLock? = null
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent?.action == "STOP") {
+                      stopForeground(true)
+                      stopSelf()
+                      android.os.Process.killProcess(android.os.Process.myPid())
+                      return START_NOT_STICKY
+                  }
+                  val builder = if (Build.VERSION.SDK_INT >= 26) {
+                      getSystemService(NotificationManager::class.java).createNotificationChannel(
+                          NotificationChannel("bg", "Background", NotificationManager.IMPORTANCE_LOW))
+                      Notification.Builder(this, "bg")
+                  } else Notification.Builder(this)
+                  val stop = PendingIntent.getService(this, 1,
+                      Intent(this, KeepService::class.java).setAction("STOP"), PendingIntent.FLAG_IMMUTABLE)
+                  val show = PendingIntent.getActivity(this, 0,
+                      Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+                  val note = builder.setContentTitle("Link Opener chal raha hai")
+                      .setSmallIcon(android.R.drawable.ic_media_play)
+                      .setContentIntent(show)
+                      .addAction(Notification.Action.Builder(null as Icon?, "Band karo", stop).build())
+                      .build()
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                      if (Build.VERSION.SDK_INT >= 30 &&
+                          checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+                          type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                      startForeground(1, note, type)
+                  } else startForeground(1, note)
+                  if (lock == null) lock = getSystemService(PowerManager::class.java)
+                      .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "linkopener:bg").apply { acquire() }
+                  return START_NOT_STICKY
+              }
+
+              override fun onDestroy() {
+                  lock?.release()
+                  super.onDestroy()
+              }
+          }
           EOF
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: LinkOpener-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+          
