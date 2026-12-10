@@ -407,4 +407,65 @@ jobs:
                       web.visibility == View.VISIBLE -> {
                           web.loadUrl("about:blank")
                           web.clearHistory()
- 
+                          web.visibility = View.GONE
+                          home.visibility = View.VISIBLE
+                      }
+                      else -> super.onBackPressed()
+                  }
+              }
+          }
+
+          class KeepService : Service() {
+              private var lock: PowerManager.WakeLock? = null
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent?.action == "STOP") {
+                      stopForeground(true)
+                      stopSelf()
+                      android.os.Process.killProcess(android.os.Process.myPid())
+                      return START_NOT_STICKY
+                  }
+                  val builder = if (Build.VERSION.SDK_INT >= 26) {
+                      getSystemService(NotificationManager::class.java).createNotificationChannel(
+                          NotificationChannel("bg", "Background", NotificationManager.IMPORTANCE_LOW))
+                      Notification.Builder(this, "bg")
+                  } else Notification.Builder(this)
+                  val stop = PendingIntent.getService(this, 1,
+                      Intent(this, KeepService::class.java).setAction("STOP"), PendingIntent.FLAG_IMMUTABLE)
+                  val show = PendingIntent.getActivity(this, 0,
+                      Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+                  val note = builder.setContentTitle("Link Opener chal raha hai")
+                      .setSmallIcon(android.R.drawable.ic_media_play)
+                      .setContentIntent(show)
+                      .addAction(Notification.Action.Builder(null as Icon?, "Band karo", stop).build())
+                      .build()
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                      if (Build.VERSION.SDK_INT >= 30 &&
+                          checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+                          type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                      startForeground(1, note, type)
+                  } else startForeground(1, note)
+                  if (lock == null) lock = getSystemService(PowerManager::class.java)
+                      .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "linkopener:bg").apply { acquire() }
+                  return START_NOT_STICKY
+              }
+
+              override fun onDestroy() {
+                  lock?.release()
+                  super.onDestroy()
+              }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LinkOpener-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+      - name: APK ka direct download link
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk LinkOpener.apk
+          gh release create "v${{ github.run_number }}" LinkOpener.apk --repo "$GITHUB_REPOSITORY" --title "Link Opener ${{ github.run_number }}" --notes "APK" --latest
